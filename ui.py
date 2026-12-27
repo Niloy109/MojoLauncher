@@ -466,3 +466,138 @@ for name in ('.TestStorageActivity', '.MissingStorageActivity', '.LauncherActivi
         t = t.replace(f'android:name="{name}"', f'android:name="{name}" android:screenOrientation="sensorLandscape"', 1)
 mf.write_text(t)
 print('landscape locked')
+
+# ---- Settings (side tabs, Mojo-r sob setting) + Version Management ----
+def head(title, extra=''):
+    return label(title,'#FFFFFF','_16ssp','android:textStyle="bold" android:padding="6dp" '+extra)
+def btn(i, text, w='match_parent'):
+    return f'<Button android:id="@+id/{i}" android:layout_width="{w}" android:layout_height="wrap_content" android:text="{text}" android:textAllCaps="false" android:textColor="#04121F" android:textStyle="bold" android:background="@drawable/mp_play" android:paddingHorizontal="16dp"/>\n'
+
+tabs = [('tab_video','Video','LauncherPreferenceVideoFragment'), ('tab_controls','Controls','LauncherPreferenceControlFragment'),
+        ('tab_java','Game &amp; Java','LauncherPreferenceJavaFragment'), ('tab_misc','Miscellaneous','LauncherPreferenceMiscellaneousFragment'),
+        ('tab_exp','Experimental','LauncherPreferenceExperimentalFragment'), 
+        *([('tab_discord','Discord Presence','DiscordPreferenceFragment')] if (root/'java/git/artdeell/mojo/prefs/screens/DiscordPreferenceFragment.java').exists() else []),
+        ('tab_launcher','Launcher','LauncherPreferenceFragment')]
+buttons = ''.join(f'<TextView android:id="@+id/{i}" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical" android:paddingStart="14dp" android:text="{t}" android:textColor="#FFFFFF" android:textStyle="bold" android:background="?android:attr/selectableItemBackground"/>\n' for i,t,_ in tabs)
+write('res/layout/fragment_settings_hub.xml', f'''<LinearLayout {NS} android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:padding="8dp" android:background="#050C17">
+<LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="22" android:orientation="vertical" android:background="@drawable/mp_panel" android:padding="4dp">
+{buttons}</LinearLayout>
+<FrameLayout android:id="@+id/hub_content" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="78" android:layout_marginStart="10dp" android:background="@drawable/mp_panel" android:padding="4dp"/>
+</LinearLayout>
+''')
+cases = '\n'.join(f'        tab(view, R.id.{i}, git.artdeell.mojo.prefs.screens.{c}.class);' for i,_,c in tabs)
+write('java/git/artdeell/mojo/fragments/SettingsHubFragment.java', f'''package git.artdeell.mojo.fragments;
+
+import android.os.Bundle;
+import android.view.View;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import git.artdeell.mojo.R;
+
+public class SettingsHubFragment extends Fragment {{
+    private View selected;
+
+    public SettingsHubFragment() {{ super(R.layout.fragment_settings_hub); }}
+
+    @Override
+    public void onViewCreated(@NonNull View view, @Nullable Bundle state) {{
+{cases}
+        if (getChildFragmentManager().findFragmentById(R.id.hub_content) == null)
+            view.findViewById(R.id.tab_video).performClick();
+    }}
+
+    private void tab(View root, int id, Class<? extends Fragment> target) {{
+        root.findViewById(id).setOnClickListener(v -> {{
+            if (selected != null) selected.setBackgroundColor(0);
+            selected = v;
+            v.setBackgroundResource(R.drawable.mp_selected);
+            getChildFragmentManager().beginTransaction().replace(R.id.hub_content, target, null).commit();
+        }});
+    }}
+}}
+''')
+write('res/drawable/mp_selected.xml', f'<shape {S}><solid android:color="#0F3A55"/><stroke android:width="2dp" android:color="#00E5FF"/><corners android:radius="14dp"/></shape>\n')
+
+write('res/layout/fragment_versions.xml', f'''<LinearLayout {NS} android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="10dp" android:background="#050C17">
+<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:padding="8dp" android:background="@drawable/mp_panel">
+{head('Version Management','android:layout_marginEnd="16dp"')}<View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+{btn('version_edit','Edit selected','wrap_content')}<View android:layout_width="8dp" android:layout_height="1dp"/>
+{btn('version_new','Install new version','wrap_content')}</LinearLayout>
+<ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="8dp" android:background="@drawable/mp_panel" android:padding="8dp">
+<LinearLayout android:id="@+id/version_list" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
+</ScrollView></LinearLayout>
+''')
+write('java/git/artdeell/mojo/fragments/VersionsFragment.java', '''package git.artdeell.mojo.fragments;
+
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import git.artdeell.mojo.R;
+import git.artdeell.mojo.Tools;
+import git.artdeell.mojo.instances.DisplayInstance;
+import git.artdeell.mojo.instances.Instances;
+
+public class VersionsFragment extends Fragment {
+    public static final String TAG = "VersionsFragment";
+
+    public VersionsFragment() { super(R.layout.fragment_versions); }
+
+    @Override
+    public void onViewCreated(@NonNull View view, @Nullable Bundle state) {
+        view.findViewById(R.id.version_new).setOnClickListener(v ->
+                Tools.swapFragment(requireActivity(), ProfileTypeSelectFragment.class, ProfileTypeSelectFragment.TAG, null));
+        view.findViewById(R.id.version_edit).setOnClickListener(v ->
+                Tools.swapFragment(requireActivity(), InstanceEditorFragment.class, InstanceEditorFragment.TAG, null));
+        show(view.findViewById(R.id.version_list), -1);
+    }
+
+    private void show(LinearLayout list, int picked) {
+        list.removeAllViews();
+        try {
+            Instances instances = Instances.loadDisplay();
+            int selected = picked < 0 ? instances.selectedIndex : picked;
+            for (int i = 0; i < instances.list.size(); i++) {
+                DisplayInstance instance = instances.list.get(i);
+                int index = i;
+                String name = instance.name == null || instance.name.isEmpty() ? String.valueOf(instance.versionId) : instance.name;
+                TextView row = row(name + "\\n" + instance.versionId + (i == selected ? "    SELECTED" : ""));
+                row.setBackgroundResource(i == selected ? R.drawable.mp_selected : R.drawable.mp_panel);
+                row.setOnClickListener(v -> {
+                    Instances.setSelectedInstance(instance);
+                    show(list, index);
+                });
+                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+                p.bottomMargin = 12;
+                list.addView(row, p);
+            }
+        } catch (Exception e) {
+            list.addView(row("Could not load versions: " + e.getMessage()));
+        }
+    }
+
+    private TextView row(String text) {
+        TextView t = new TextView(requireContext());
+        t.setText(text);
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(16);
+        t.setPadding(32, 24, 32, 24);
+        return t;
+    }
+}
+''')
+for d in ('layout','layout-land'):
+    f = root/f'res/{d}/fragment_launcher.xml'
+    f.write_text(sub(f.read_text(), '<com.kdt.mcgui.LauncherMenuButton android:id="@+id/custom_control_button"',
+        item('versions_button','ic_px_runtime_mgr','Version Management') + '<com.kdt.mcgui.LauncherMenuButton android:id="@+id/custom_control_button"'))
+m.write_text(sub(m.read_text(), '        mNewsButton.setOnClickListener(', '''        view.findViewById(R.id.versions_button).setOnClickListener(v ->
+                Tools.swapFragment(requireActivity(), VersionsFragment.class, VersionsFragment.TAG, null));
+        mNewsButton.setOnClickListener('''))
+act.write_text(sub(act.read_text(), 'LauncherPreferenceFragment.class, SETTING_FRAGMENT_TAG',
+    'git.artdeell.mojo.fragments.SettingsHubFragment.class, SETTING_FRAGMENT_TAG'))
+print('settings + versions done')
