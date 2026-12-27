@@ -17,8 +17,306 @@ jobs:
         with:
           submodules: recursive
 
-      # >>> EKHANE purono "- name: Add Discord presence" step ta
-      # >>> puro paste korun (python3 patch.py line porjonto)
+      - name: Add Discord presence
+        run: |
+          cat > patch.py <<'PY'
+          import pathlib
+          root = pathlib.Path('app_mojo/src/main')
+          def write(path, text):
+              p = root / path
+              p.parent.mkdir(parents=True, exist_ok=True)
+              p.write_text(text)
+          def replace(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, 'Upstream changed: ' + path + ' / ' + old
+              p.write_text(s.replace(old, new, 1))
+
+          # Discord app presence service; interface from antisocialcord-kt (MIT, Nightdavisao)
+          aidl = 'aidl/com/discord/socialsdk/rpc/'
+          head = 'package com.discord.socialsdk.rpc;\n'
+          write(aidl+'IDiscordRpcCallback.aidl', head+'interface IDiscordRpcCallback { void onFrame(String frame); void onClose(int code, String message); }\n')
+          write(aidl+'IDiscordRpcConnection.aidl', head+'interface IDiscordRpcConnection { void sendFrame(String frame); void disconnect(); }\n')
+          write(aidl+'IDiscordRpcService.aidl', head+'import com.discord.socialsdk.rpc.IDiscordRpcCallback;\nimport com.discord.socialsdk.rpc.IDiscordRpcConnection;\ninterface IDiscordRpcService { IDiscordRpcConnection connect(long applicationId, String version, IDiscordRpcCallback callback); }\n')
+
+          # settings screen
+          states = [('loading','Loading','Loading Minecraft {version}'), ('menu','Main menu','In the main menu'),
+                    ('single','Singleplayer','Playing singleplayer'), ('multi','Multiplayer','Playing on {server}')]
+          def text(k,t,d=''): return f'<EditTextPreference app:key="dp_{k}" app:title="{t}" app:defaultValue="{d}" app:useSimpleSummaryProvider="true"/>'
+          def switch(k,t): return f'<SwitchPreference app:key="dp_{k}" app:title="{t}" app:defaultValue="true"/>'
+          def group(t,body): return f'<PreferenceCategory app:title="{t}">{"".join(body)}</PreferenceCategory>'
+          xml = [group('General (placeholders: {player} {version} {server})', [switch('enabled','Discord Presence'), text('app_id','Application ID'),
+                 text('name','App name','Minecraft'), switch('timer','Show timer'), switch('timer_reset','Reset timer on change'),
+                 '<ListPreference app:key="dp_type" app:title="Activity type" app:entries="@array/dp_type_names" app:entryValues="@array/dp_type_values" app:defaultValue="0" app:useSimpleSummaryProvider="true"/>',
+                 switch('ping','Server info: {online} {max} {motd}')])]
+          for k,t,d in states:
+              xml.append(group(t, [switch(k+'_on','Show'), text(k+'_details','Details',d), text(k+'_state','State','{player}'),
+                  text(k+'_large','Large image key or URL'), text(k+'_large_text','Large image text'),
+                  text(k+'_small','Small image key or URL'), text(k+'_small_text','Small image text')]))
+          for n in ('1','2'):
+              xml.append(group('Button '+n, [f'<SwitchPreference app:key="dp_b{n}_on" app:title="Show" app:defaultValue="false"/>',
+                  text(f'b{n}_label','Label'), text(f'b{n}_url','Link (https://...)')]))
+          for n in ('1','2','3'):
+              xml.append(group('Custom server '+n, [text(f's{n}_ip','Server address'), text(f's{n}_name','Server name ({{server}})'),
+                  text(f's{n}_details','Details'), text(f's{n}_state','State'), text(f's{n}_large','Large image key or URL')]))
+          arr = lambda n, v: f'<string-array name="{n}">' + ''.join(f'<item>{x}</item>' for x in v) + '</string-array>'
+          write('res/values/dp_arrays.xml', '<resources>' + arr('dp_type_names', ['Playing','Listening','Watching','Competing']) + arr('dp_type_values', ['0','2','3','5']) + '</resources>')
+          write('res/xml/pref_discord.xml', '<?xml version="1.0" encoding="utf-8"?>\n<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">\n<git.artdeell.mojo.prefs.BackButtonPreference/>\n'+'\n'.join(xml)+'\n</PreferenceScreen>\n')
+
+          write('java/git/artdeell/mojo/prefs/screens/DiscordPreferenceFragment.java', '''package git.artdeell.mojo.prefs.screens;
+          import android.os.Bundle;
+          import git.artdeell.mojo.R;
+          public class DiscordPreferenceFragment extends LauncherPreferenceFragment {
+              @Override public void onCreatePreferences(Bundle b, String s) { addPreferencesFromResource(R.xml.pref_discord); }
+          }
+          ''')
+
+          write('java/git/artdeell/mojo/services/DiscordPresence.java', r'''package git.artdeell.mojo.services;
+
+          import android.content.*;
+          import android.os.IBinder;
+          import androidx.preference.PreferenceManager;
+          import com.discord.socialsdk.rpc.*;
+          import org.json.*;
+          import java.io.*;
+          import java.util.regex.*;
+          import git.artdeell.mojo.Tools;
+
+          public final class DiscordPresence {
+              private static final Pattern PLAYER = Pattern.compile("Setting user: (\\S+)");
+              private static final Pattern VERSION = Pattern.compile("Selected game version: (\\S+)");
+              private static final Pattern SERVER = Pattern.compile("Connecting to ([^,\\s]+), (\\d+)");
+              private static Context context;
+              private static SharedPreferences prefs;
+              private static volatile IDiscordRpcConnection connection;
+              private static volatile boolean running, dirty;
+              private static String state = "loading", player = "", version = "", server = "";
+              private static long started, changed, pinged;
+              private static String online = "", max = "", motd = "", host = "";
+              private static int port = 25565;
+
+              private static final IDiscordRpcCallback callback = new IDiscordRpcCallback.Stub() {
+                  @Override public void onFrame(String f) { if (f != null && f.contains("READY")) dirty = true; }
+                  @Override public void onClose(int code, String message) { connection = null; }
+              };
+
+              private static final ServiceConnection link = new ServiceConnection() {
+                  @Override public void onServiceConnected(ComponentName n, IBinder binder) {
+                      try {
+                          connection = IDiscordRpcService.Stub.asInterface(binder)
+                                  .connect(Long.parseLong(get("app_id", "")), "1", callback);
+                          dirty = true;
+                      } catch (Throwable ignored) {}
+                  }
+                  @Override public void onServiceDisconnected(ComponentName n) { connection = null; }
+              };
+
+              private static String get(String key, String def) { return prefs.getString("dp_" + key, def).trim(); }
+              private static boolean on(String key, boolean def) { return prefs.getBoolean("dp_" + key, def); }
+
+              public static synchronized void start(Context c) {
+                  if (running) return;
+                  context = c.getApplicationContext();
+                  prefs = PreferenceManager.getDefaultSharedPreferences(context);
+                  if (!on("enabled", true) || !get("app_id", "").matches("\\d{15,21}")) return;
+                  Intent i = new Intent("com.discord.socialsdk.rpc.IDiscordRpcService").setPackage("com.discord");
+                  try { if (!context.bindService(i, link, Context.BIND_AUTO_CREATE)) return; }
+                  catch (Throwable t) { return; }
+                  running = true;
+                  started = changed = System.currentTimeMillis();
+                  new Thread(DiscordPresence::watch, "DiscordPresence").start();
+              }
+
+              private static void watch() {
+                  File log = new File(Tools.DIR_GAME_HOME, "latestlog.txt");
+                  long pos = 0;
+                  while (running) {
+                      try {
+                          if (log.lastModified() >= started - 1000) {
+                              try (RandomAccessFile file = new RandomAccessFile(log, "r")) {
+                                  if (file.length() < pos) { pos = 0; change("loading"); }
+                                  file.seek(pos);
+                                  String line;
+                                  while ((line = file.readLine()) != null) {
+                                      read(line);
+                                      pos = file.getFilePointer();
+                                  }
+                              }
+                          }
+                          if (state.equals("multi") && on("ping", true) && System.currentTimeMillis() - pinged > 60000) {
+                              pinged = System.currentTimeMillis();
+                              ping();
+                          }
+                          if (dirty && connection != null) { dirty = false; publish(); }
+                      } catch (Throwable ignored) {}
+                      try { Thread.sleep(3000); } catch (InterruptedException e) { return; }
+                  }
+              }
+
+              private static void read(String line) {
+                  if (line.contains("[CHAT]")) return;
+                  Matcher m;
+                  if ((m = PLAYER.matcher(line)).find()) { player = m.group(1); dirty = true; }
+                  else if ((m = VERSION.matcher(line)).find()) { version = m.group(1); dirty = true; }
+                  else if ((m = SERVER.matcher(line)).find()) {
+                      host = m.group(1);
+                      port = Integer.parseInt(m.group(2));
+                      online = max = motd = "";
+                      pinged = 0;
+                      server = m.group(2).equals("25565") ? m.group(1) : m.group(1) + ":" + m.group(2);
+                      change("multi");
+                  }
+                  else if (line.contains("Starting integrated minecraft server")) change("single");
+                  else if (line.contains("Sound engine started") || line.contains("OpenAL initialized")) {
+                      if (state.equals("loading")) change("menu");
+                  }
+                  else if (line.contains("Stopping singleplayer server") || line.contains("Stopping server")
+                          || line.contains("Client disconnected with reason")) change("menu");
+              }
+
+              private static void change(String next) {
+                  state = next;
+                  changed = System.currentTimeMillis();
+                  dirty = true;
+              }
+
+              private static String fill(String s) {
+                  s = s.replace("{online}", online).replace("{max}", max).replace("{motd}", motd);
+                  int n = slot();
+                  String alias = n == 0 ? "" : get("s" + n + "_name", "");
+                  s = s.replace("{player}", player).replace("{version}", version).replace("{server}", alias.isEmpty() ? server : alias).trim();
+                  return s.length() > 128 ? s.substring(0, 128) : s;
+              }
+
+              private static int slot() {
+                  if (state.equals("multi"))
+                      for (int n = 1; n <= 3; n++) {
+                          String ip = get("s" + n + "_ip", "");
+                          if (ip.equalsIgnoreCase(host) || ip.equalsIgnoreCase(server)) return n;
+                      }
+                  return 0;
+              }
+
+              private static String pick(String key, String def) {
+                  int n = slot();
+                  String custom = n == 0 ? "" : get("s" + n + "_" + key, "");
+                  return custom.isEmpty() ? get(state + "_" + key, def) : custom;
+              }
+
+              private static void varInt(OutputStream out, int v) throws IOException {
+                  while ((v & ~0x7F) != 0) { out.write((v & 0x7F) | 0x80); v >>>= 7; }
+                  out.write(v);
+              }
+
+              private static int varInt(InputStream in) throws IOException {
+                  int v = 0;
+                  for (int i = 0; i < 5; i++) {
+                      int b = in.read();
+                      if (b < 0) throw new EOFException();
+                      v |= (b & 0x7F) << (7 * i);
+                      if ((b & 0x80) == 0) break;
+                  }
+                  return v;
+              }
+
+              private static void ping() {
+                  try (java.net.Socket socket = new java.net.Socket()) {
+                      socket.connect(new java.net.InetSocketAddress(host, port), 3000);
+                      socket.setSoTimeout(3000);
+                      ByteArrayOutputStream hello = new ByteArrayOutputStream();
+                      byte[] name = host.getBytes("UTF-8");
+                      hello.write(0);
+                      varInt(hello, -1);
+                      varInt(hello, name.length);
+                      hello.write(name);
+                      hello.write(port >> 8);
+                      hello.write(port);
+                      hello.write(1);
+                      OutputStream out = socket.getOutputStream();
+                      varInt(out, hello.size());
+                      hello.writeTo(out);
+                      out.write(new byte[]{1, 0});
+                      DataInputStream in = new DataInputStream(socket.getInputStream());
+                      varInt(in);
+                      varInt(in);
+                      int length = varInt(in);
+                      if (length <= 0 || length > 1000000) return;
+                      byte[] data = new byte[length];
+                      in.readFully(data);
+                      JSONObject json = new JSONObject(new String(data, "UTF-8"));
+                      JSONObject players = json.getJSONObject("players");
+                      online = String.valueOf(players.getInt("online"));
+                      max = String.valueOf(players.getInt("max"));
+                      Object d = json.opt("description");
+                      String text = d instanceof JSONObject ? flatten((JSONObject) d) : String.valueOf(d);
+                      motd = text.replaceAll("\u00A7.", "").replaceAll("\\s+", " ").trim();
+                      dirty = true;
+                  } catch (Exception ignored) {}
+              }
+
+              private static String flatten(JSONObject o) {
+                  StringBuilder b = new StringBuilder(o.optString("text"));
+                  JSONArray extra = o.optJSONArray("extra");
+                  for (int i = 0; extra != null && i < extra.length(); i++) {
+                      Object e = extra.opt(i);
+                      b.append(e instanceof JSONObject ? flatten((JSONObject) e) : String.valueOf(e));
+                  }
+                  return b.toString();
+              }
+
+              private static void put(JSONObject o, String key, String value) throws JSONException {
+                  if (value.length() >= 2) o.put(key, value);
+              }
+
+              private static void publish() throws Exception {
+                  JSONObject args = new JSONObject().put("pid", android.os.Process.myPid());
+                  if (on(state + "_on", true)) {
+                      JSONObject a = new JSONObject().put("name", get("name", "Minecraft")).put("type", Integer.parseInt(get("type", "0")));
+                      String def = state.equals("loading") ? "Loading Minecraft {version}" : state.equals("menu") ? "In the main menu"
+                              : state.equals("single") ? "Playing singleplayer" : "Playing on {server}";
+                      put(a, "details", fill(pick("details", def)));
+                      put(a, "state", fill(pick("state", "{player}")));
+                      JSONObject assets = new JSONObject();
+                      put(assets, "large_image", pick("large", ""));
+                      put(assets, "large_text", fill(get(state + "_large_text", "")));
+                      put(assets, "small_image", get(state + "_small", ""));
+                      put(assets, "small_text", fill(get(state + "_small_text", "")));
+                      if (assets.length() > 0) a.put("assets", assets);
+                      if (on("timer", true)) a.put("timestamps",
+                              new JSONObject().put("start", on("timer_reset", true) ? changed : started));
+                      JSONArray buttons = new JSONArray();
+                      for (int n = 1; n <= 2; n++) {
+                          String label = get("b" + n + "_label", ""), url = get("b" + n + "_url", "");
+                          if (on("b" + n + "_on", false) && !label.isEmpty() && url.startsWith("https://"))
+                              buttons.put(new JSONObject().put("label", label).put("url", url));
+                      }
+                      if (buttons.length() > 0) a.put("buttons", buttons);
+                      args.put("activity", a);
+                  }
+                  IDiscordRpcConnection c = connection;
+                  if (c != null) c.sendFrame(new JSONObject().put("cmd", "SET_ACTIVITY")
+                          .put("nonce", String.valueOf(System.nanoTime())).put("args", args).toString());
+              }
+
+              public static synchronized void stop() {
+                  if (!running) return;
+                  running = false;
+                  try { if (connection != null) connection.disconnect(); context.unbindService(link); }
+                  catch (Throwable ignored) {}
+                  connection = null;
+              }
+          }
+          ''')
+
+          svc = str(root/'java/git/artdeell/mojo/services/GameService.java')
+          replace(svc, 'stopSelf();\n            Process.killProcess', 'DiscordPresence.stop();\n            stopSelf();\n            Process.killProcess')
+          replace(svc, 'Intent killIntent = new', 'DiscordPresence.start(this);\n        Intent killIntent = new')
+          replace(str(root/'AndroidManifest.xml'), '<queries>', '<queries>\n        <package android:name="com.discord"/>')
+          replace('app_mojo/build.gradle', 'buildConfig true', 'buildConfig true\n        aidl true')
+          main = str(root/'res/xml/pref_main.xml')
+          replace(main, '<Preference\n            android:key="video_screen_setting"', '<Preference\n            android:key="discord_screen_setting"\n            android:title="Discord Presence"\n            android:fragment="git.artdeell.mojo.prefs.screens.DiscordPreferenceFragment"/>\n\n        <Preference\n            android:key="video_screen_setting"')
+          print('patched')
+          PY
+          python3 patch.py
 
       - name: Add new home screen
         run: python3 ui.py
