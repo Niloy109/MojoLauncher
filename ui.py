@@ -601,3 +601,1390 @@ m.write_text(sub(m.read_text(), '        mNewsButton.setOnClickListener(', '''  
 act.write_text(sub(act.read_text(), 'LauncherPreferenceFragment.class, SETTING_FRAGMENT_TAG',
     'git.artdeell.mojo.fragments.SettingsHubFragment.class, SETTING_FRAGMENT_TAG'))
 print('settings + versions done')
+
+# ---- Game directory: launcher-er bhetorei file manager ----
+def vector(name, path):
+    write(f'res/drawable/{name}.xml', f'<vector {S} android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="{path}"/></vector>\n')
+vector('mp_refresh', 'M17.65,6.35C16.2,4.9 14.21,4 12,4c-4.42,0 -8,3.58 -8,8s3.58,8 8,8c3.73,0 6.84,-2.55 7.73,-6h-2.08c-0.82,2.33 -3.04,4 -5.65,4 -3.31,0 -6,-2.69 -6,-6s2.69,-6 6,-6c1.66,0 3.14,0.69 4.22,1.78L13,11h7V4l-2.35,2.35z')
+vector('mp_search', 'M15.5,14h-0.79l-0.28,-0.27C15.41,12.59 16,11.11 16,9.5 16,5.91 13.09,3 9.5,3S3,5.91 3,9.5 5.91,16 9.5,16c1.61,0 3.09,-0.59 4.23,-1.57l0.27,0.28v0.79l5,4.99L20.49,19l-4.99,-5zM9.5,14C7.01,14 5,11.99 5,9.5S7.01,5 9.5,5 14,7.01 14,9.5 11.99,14 9.5,14z')
+vector('mp_new_file', 'M14,2H6C4.9,2 4,2.9 4,4v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V8L14,2zM16,16h-3v3h-2v-3H8v-2h3v-3h2v3h3v2zM13,9V3.5L18.5,9H13z')
+vector('mp_plus', 'M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z')
+vector('mp_close', 'M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z')
+
+write('java/git/artdeell/mojo/fragments/FileManagerFragment.java', r'''package git.artdeell.mojo.fragments;
+
+import android.app.AlertDialog;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.Environment;
+import android.view.Gravity;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.*;
+import androidx.fragment.app.Fragment;
+import java.io.File;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import git.artdeell.mojo.R;
+import git.artdeell.mojo.Tools;
+
+public class FileManagerFragment extends Fragment {
+    public static final String TAG = "FileManagerFragment";
+    private final List<File> items = new ArrayList<>();
+    private final Set<File> selected = new HashSet<>();
+    private File current;
+    private String filter = "";
+    private boolean multi;
+    private TextView pathView;
+    private Button deleteButton;
+    private BaseAdapter adapter;
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup parent, Bundle state) {
+        if (current == null) current = new File(Tools.DIR_GAME_HOME);
+        multi = false;
+        selected.clear();
+
+        LinearLayout root = box(LinearLayout.HORIZONTAL);
+        root.setBackgroundColor(Color.parseColor("#050C17"));
+        root.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+        LinearLayout left = box(LinearLayout.VERTICAL);
+        left.setBackgroundResource(R.drawable.mp_panel);
+        left.setPadding(dp(8), dp(8), dp(8), dp(8));
+        pathView = text("", "#FFFFFF", 14);
+        left.addView(pathView);
+        ListView list = new ListView(requireContext());
+        list.setDivider(null);
+        list.setDividerHeight(dp(6));
+        adapter = new BaseAdapter() {
+            public int getCount() { return items.size(); }
+            public Object getItem(int i) { return items.get(i); }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View old, ViewGroup p) { return row(items.get(i)); }
+        };
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((a, v, i, id) -> open(items.get(i)));
+        list.setOnItemLongClickListener((a, v, i, id) -> {
+            if (!isUp(items.get(i))) options(items.get(i));
+            return true;
+        });
+        LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(-1, 0, 1);
+        listParams.topMargin = dp(6);
+        left.addView(list, listParams);
+        root.addView(left, new LinearLayout.LayoutParams(0, -1, 68));
+
+        LinearLayout right = box(LinearLayout.VERTICAL);
+        right.setGravity(Gravity.BOTTOM);
+        right.setPadding(dp(10), 0, 0, 0);
+        deleteButton = new Button(requireContext());
+        deleteButton.setVisibility(View.GONE);
+        deleteButton.setOnClickListener(v -> confirmDelete(new ArrayList<>(selected)));
+        right.addView(deleteButton);
+        CheckBox check = new CheckBox(requireContext());
+        check.setText("Enable multi-select mode");
+        check.setTextColor(Color.WHITE);
+        check.setOnCheckedChangeListener((b, on) -> {
+            multi = on;
+            selected.clear();
+            update();
+        });
+        right.addView(check);
+        right.addView(link("Software private directory",
+                v -> go(requireContext().getFilesDir().getParentFile())));
+        right.addView(link("External storage directory",
+                v -> go(Environment.getExternalStorageDirectory())));
+        LinearLayout bar = box(LinearLayout.HORIZONTAL);
+        tool(bar, R.drawable.mp_refresh, "Refresh", v -> { filter = ""; load(); });
+        tool(bar, R.drawable.mp_search, "Search", v -> ask("Search in this folder", filter, s -> { filter = s; load(); }));
+        tool(bar, R.drawable.mp_new_file, "New file", v -> ask("New file name", "", s -> create(s, false)));
+        tool(bar, R.drawable.mp_plus, "New folder", v -> ask("New folder name", "", s -> create(s, true)));
+        tool(bar, R.drawable.mp_close, "Close", v -> Tools.removeCurrentFragment(requireActivity()));
+        right.addView(bar);
+        root.addView(right, new LinearLayout.LayoutParams(0, -1, 32));
+
+        load();
+        return root;
+    }
+
+    private boolean isUp(File file) { return file.getName().equals(".."); }
+
+    private void go(File dir) {
+        if (dir == null || dir.listFiles() == null) {
+            toast("Cannot open this folder (no permission)");
+            return;
+        }
+        current = dir;
+        filter = "";
+        selected.clear();
+        load();
+    }
+
+    private void load() {
+        items.clear();
+        File[] files = current.listFiles();
+        if (files != null) {
+            Arrays.sort(files, (a, b) -> a.isDirectory() != b.isDirectory()
+                    ? (a.isDirectory() ? -1 : 1) : a.getName().compareToIgnoreCase(b.getName()));
+            String query = filter.toLowerCase(Locale.ROOT);
+            for (File f : files)
+                if (f.getName().toLowerCase(Locale.ROOT).contains(query)) items.add(f);
+        }
+        selected.retainAll(items);
+        if (current.getParentFile() != null) items.add(0, new File(current, ".."));
+        String storage = Environment.getExternalStorageDirectory().getAbsolutePath();
+        String path = current.getAbsolutePath();
+        if (path.startsWith(storage)) path = "." + path.substring(storage.length());
+        pathView.setText(filter.isEmpty() ? path : path + "   (search: " + filter + ")");
+        update();
+    }
+
+    private void update() {
+        deleteButton.setVisibility(multi && !selected.isEmpty() ? View.VISIBLE : View.GONE);
+        deleteButton.setText("Delete selected (" + selected.size() + ")");
+        adapter.notifyDataSetChanged();
+    }
+
+    private void open(File file) {
+        if (isUp(file)) {
+            go(current.getParentFile());
+        } else if (multi) {
+            if (!selected.remove(file)) selected.add(file);
+            update();
+        } else if (file.isDirectory()) {
+            go(file);
+        } else {
+            external(file, false);
+        }
+    }
+
+    private void external(File file, boolean share) {
+        try {
+            Tools.openPath(requireContext(), file, share);
+        } catch (Exception e) {
+            toast("No app can open this file");
+        }
+    }
+
+    private void options(File file) {
+        String[] actions = file.isDirectory() ? new String[]{"Rename", "Delete"}
+                : new String[]{"Rename", "Delete", "Share"};
+        new AlertDialog.Builder(requireContext()).setTitle(file.getName())
+                .setItems(actions, (d, which) -> {
+                    if (which == 0) ask("Rename", file.getName(), s -> rename(file, s));
+                    else if (which == 1) confirmDelete(Collections.singletonList(file));
+                    else external(file, true);
+                }).show();
+    }
+
+    private boolean badName(String name) {
+        boolean bad = name.isEmpty() || name.contains("/") || name.equals(".") || name.equals("..");
+        if (bad) toast("Invalid name");
+        return bad;
+    }
+
+    private void create(String name, boolean folder) {
+        if (badName(name)) return;
+        File file = new File(current, name);
+        try {
+            boolean made = folder ? file.mkdir() : file.createNewFile();
+            if (!made) toast("Could not create (already exists?)");
+        } catch (IOException e) {
+            toast("Could not create: " + e.getMessage());
+        }
+        load();
+    }
+
+    private void rename(File file, String name) {
+        if (badName(name)) return;
+        File target = new File(file.getParentFile(), name);
+        if (target.exists() || !file.renameTo(target)) toast("Could not rename");
+        load();
+    }
+
+    private void confirmDelete(List<File> files) {
+        String what = files.size() == 1 ? files.get(0).getName() : files.size() + " items";
+        new AlertDialog.Builder(requireContext())
+                .setTitle("Delete " + what + "?")
+                .setMessage("This cannot be undone.")
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("Delete", (d, w) -> new Thread(() -> {
+                    boolean ok = true;
+                    for (File f : files) ok &= delete(f);
+                    boolean success = ok;
+                    Tools.runOnUiThread(() -> {
+                        if (getView() == null) return;
+                        if (!success) toast("Some items could not be deleted");
+                        selected.clear();
+                        load();
+                    });
+                }).start()).show();
+    }
+
+    private static boolean isLink(File file) {
+        try {
+            File parent = file.getParentFile().getCanonicalFile();
+            File here = new File(parent, file.getName());
+            return !here.getCanonicalFile().equals(here);
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    private static boolean delete(File file) {
+        if (file.isDirectory() && !isLink(file)) {
+            File[] children = file.listFiles();
+            if (children != null) for (File child : children) delete(child);
+        }
+        return file.delete();
+    }
+
+    private View row(File file) {
+        LinearLayout row = box(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        row.setMinimumHeight(dp(48));
+        row.setBackgroundResource(selected.contains(file) ? R.drawable.mp_selected : R.drawable.mp_panel);
+        ImageView icon = new ImageView(requireContext());
+        icon.setImageResource(isUp(file) || file.isDirectory() ? R.drawable.ic_px_folder : R.drawable.ic_px_file);
+        row.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        LinearLayout names = box(LinearLayout.VERTICAL);
+        names.setPadding(dp(12), 0, 0, 0);
+        names.addView(text(file.getName(), "#FFFFFF", 14));
+        if (!isUp(file)) names.addView(text(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                .format(new Date(file.lastModified())), "#A9B8D0", 10));
+        row.addView(names);
+        return row;
+    }
+
+    private interface Answer { void accept(String value); }
+
+    private void ask(String title, String value, Answer answer) {
+        EditText input = new EditText(requireContext());
+        input.setSingleLine(true);
+        input.setText(value);
+        new AlertDialog.Builder(requireContext()).setTitle(title).setView(input)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (d, w) -> answer.accept(input.getText().toString().trim()))
+                .show();
+    }
+
+    private View link(String label, View.OnClickListener action) {
+        TextView t = text(label, "#FFFFFF", 14);
+        t.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_px_folder, 0, 0, 0);
+        t.setCompoundDrawablePadding(dp(10));
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setPadding(dp(4), dp(10), 0, dp(10));
+        t.setOnClickListener(action);
+        return t;
+    }
+
+    private void tool(LinearLayout bar, int icon, String label, View.OnClickListener action) {
+        ImageButton b = new ImageButton(requireContext());
+        b.setImageResource(icon);
+        b.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        b.setBackgroundColor(Color.TRANSPARENT);
+        b.setContentDescription(label);
+        b.setOnClickListener(action);
+        bar.addView(b, new LinearLayout.LayoutParams(0, dp(44), 1));
+    }
+
+    private LinearLayout box(int orientation) {
+        LinearLayout l = new LinearLayout(requireContext());
+        l.setOrientation(orientation);
+        return l;
+    }
+
+    private TextView text(String value, String color, int sp) {
+        TextView t = new TextView(requireContext());
+        t.setText(value);
+        t.setTextColor(Color.parseColor(color));
+        t.setTextSize(sp);
+        return t;
+    }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private void toast(String message) {
+        Toast.makeText(requireContext(), message, Toast.LENGTH_SHORT).show();
+    }
+}
+''')
+m.write_text(sub(m.read_text(), 'mOpenDirectoryButton.setOnClickListener((v)-> openGameDirectory(v.getContext()));',
+    'mOpenDirectoryButton.setOnClickListener(v ->\n                Tools.swapFragment(requireActivity(), FileManagerFragment.class, FileManagerFragment.TAG, null));'))
+print('file manager added')
+
+# ---- version box -> Version Management -> Install new version -> loader -> install ----
+def jwrite(name, body):
+    write(f'java/git/artdeell/mojo/fragments/{name}.java', 'package git.artdeell.mojo.fragments;\n\n' + body)
+
+jwrite('Ui', r'''import android.content.Context;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+final class Ui {
+    static final String CYAN = "#00E5FF", WHITE = "#FFFFFF", GREY = "#A9B8D0";
+
+    static int dp(Context c, int v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
+
+    static LinearLayout box(Context c, int orientation) {
+        LinearLayout l = new LinearLayout(c);
+        l.setOrientation(orientation);
+        return l;
+    }
+
+    static TextView text(Context c, String value, String color, int sp) {
+        TextView t = new TextView(c);
+        t.setText(value);
+        t.setTextColor(Color.parseColor(color));
+        t.setTextSize(sp);
+        return t;
+    }
+
+    static void card(View v, boolean active) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(active ? "#0F3A55" : "#0A1628"));
+        d.setCornerRadius(dp(v.getContext(), 12));
+        d.setStroke(dp(v.getContext(), active ? 2 : 1), Color.parseColor(active ? CYAN : "#17405A"));
+        v.setBackground(d);
+    }
+
+    static TextView button(Context c, String label, boolean primary, View.OnClickListener action) {
+        TextView t = text(c, label, primary ? "#04121F" : WHITE, 14);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(c, 16), dp(c, 10), dp(c, 16), dp(c, 10));
+        card(t, false);
+        if (primary) ((GradientDrawable) t.getBackground()).setColor(Color.parseColor(CYAN));
+        t.setOnClickListener(action);
+        return t;
+    }
+
+    static LinearLayout.LayoutParams gap(Context c, int width, int height) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(width, height);
+        p.topMargin = dp(c, 6);
+        return p;
+    }
+}
+''')
+
+jwrite('VersionsFragment', r'''import android.app.AlertDialog;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.*;
+import androidx.fragment.app.Fragment;
+import java.io.File;
+import java.util.List;
+import git.artdeell.mojo.MojoApplication;
+import git.artdeell.mojo.Tools;
+import git.artdeell.mojo.instances.DisplayInstance;
+import git.artdeell.mojo.instances.Instance;
+import git.artdeell.mojo.instances.Instances;
+
+public class VersionsFragment extends Fragment {
+    public static final String TAG = "VersionsFragment";
+    private LinearLayout list;
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup parent, Bundle state) {
+        android.content.Context c = requireContext();
+        int pad = Ui.dp(c, 8);
+        LinearLayout root = Ui.box(c, LinearLayout.HORIZONTAL);
+        root.setBackgroundColor(0xFF050C17);
+        root.setPadding(pad, pad, pad, pad);
+
+        LinearLayout left = Ui.box(c, LinearLayout.VERTICAL);
+        LinearLayout head = Ui.box(c, LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(pad, pad, pad, pad);
+        Ui.card(head, false);
+        head.addView(Ui.text(c, "Version Management", Ui.WHITE, 18), new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(Ui.button(c, "Install new version", true, v ->
+                Tools.swapFragment(requireActivity(), VersionPickFragment.class, VersionPickFragment.TAG, null)));
+        left.addView(head);
+        ScrollView scroll = new ScrollView(c);
+        list = Ui.box(c, LinearLayout.VERTICAL);
+        scroll.addView(list);
+        left.addView(scroll, Ui.gap(c, -1, -1));
+        root.addView(left, new LinearLayout.LayoutParams(0, -1, 65));
+
+        LinearLayout right = Ui.box(c, LinearLayout.VERTICAL);
+        right.setPadding(pad, pad, pad, pad);
+        Ui.card(right, false);
+        right.addView(Ui.text(c, "Game Path", Ui.WHITE, 16));
+        TextView path = Ui.text(c, "Default Path\n" + Tools.DIR_GAME_HOME, Ui.GREY, 12);
+        path.setPadding(pad, pad, pad, pad);
+        Ui.card(path, true);
+        path.setOnClickListener(v -> browse(new File(Tools.DIR_GAME_HOME)));
+        right.addView(path, Ui.gap(c, -1, -2));
+        right.addView(new View(c), new LinearLayout.LayoutParams(-1, 0, 1));
+        right.addView(Ui.button(c, "Refresh", false, v -> show()), Ui.gap(c, -1, -2));
+        right.addView(Ui.button(c, "Return", false, v -> Tools.removeCurrentFragment(requireActivity())), Ui.gap(c, -1, -2));
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, -1, 35);
+        rp.leftMargin = pad;
+        root.addView(right, rp);
+        show();
+        return root;
+    }
+
+    private void show() {
+        list.removeAllViews();
+        android.content.Context c = requireContext();
+        try {
+            Instances instances = Instances.loadDisplay();
+            for (int i = 0; i < instances.list.size(); i++) {
+                DisplayInstance item = instances.list.get(i);
+                boolean selected = i == instances.selectedIndex;
+                LinearLayout row = Ui.box(c, LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6));
+                Ui.card(row, selected);
+                RadioButton radio = new RadioButton(c);
+                radio.setChecked(selected);
+                radio.setClickable(false);
+                row.addView(radio);
+                LinearLayout info = Ui.box(c, LinearLayout.VERTICAL);
+                String name = item.name == null || item.name.isEmpty() ? String.valueOf(item.versionId) : item.name;
+                info.addView(Ui.text(c, name, Ui.WHITE, 16));
+                info.addView(Ui.text(c, item.versionId == null ? "Waiting for installer" : item.versionId, Ui.CYAN, 11));
+                row.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+                if (selected) row.addView(Ui.text(c, "SELECTED", Ui.CYAN, 11));
+                TextView more = Ui.text(c, "\u22EF", Ui.WHITE, 22);
+                more.setGravity(Gravity.CENTER);
+                more.setOnClickListener(v -> menu(v, item, name));
+                row.addView(more, new LinearLayout.LayoutParams(Ui.dp(c, 48), Ui.dp(c, 44)));
+                row.setOnClickListener(v -> {
+                    Instances.setSelectedInstance(item);
+                    show();
+                });
+                list.addView(row, Ui.gap(c, -1, -2));
+            }
+        } catch (Exception e) {
+            Tools.showError(c, e);
+        }
+    }
+
+    private void menu(View anchor, DisplayInstance item, String name) {
+        PopupMenu popup = new PopupMenu(requireContext(), anchor);
+        String[] actions = {"Open this directory", "Game Path Folder", "Rename Version", "Copy Version", "Delete Version"};
+        for (int i = 0; i < actions.length; i++) popup.getMenu().add(Menu.NONE, i, i, actions[i]);
+        popup.setOnMenuItemClickListener(m -> {
+            Instance instance = find(item);
+            if (instance == null) return true;
+            switch (m.getItemId()) {
+                case 0: browse(instance.getGameDirectory()); break;
+                case 1: browse(new File(Tools.DIR_GAME_HOME)); break;
+                case 2: rename(instance, name); break;
+                case 3: copy(instance, name); break;
+                default: delete(instance, name);
+            }
+            return true;
+        });
+        popup.show();
+    }
+
+    private Instance find(DisplayInstance item) {
+        try {
+            List<Instance> all = Instances.loadAllInstances();
+            for (Instance i : all) if (i.getRoot().equals(item.getRoot())) return i;
+        } catch (Exception e) {
+            Tools.showError(requireContext(), e);
+        }
+        return null;
+    }
+
+    private void browse(File dir) {
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            Toast.makeText(requireContext(), "Cannot open this folder", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Bundle args = new Bundle();
+        args.putString("dir", dir.getAbsolutePath());
+        Tools.swapFragment(requireActivity(), FileManagerFragment.class, FileManagerFragment.TAG, args);
+    }
+
+    private void rename(Instance instance, String name) {
+        EditText input = new EditText(requireContext());
+        input.setSingleLine(true);
+        input.setText(name);
+        new AlertDialog.Builder(requireContext()).setTitle("Rename Version").setView(input)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    instance.name = input.getText().toString().trim();
+                    instance.maybeWrite();
+                    show();
+                }).show();
+    }
+
+    private void copy(Instance source, String name) {
+        Toast.makeText(requireContext(), "Copying...", Toast.LENGTH_SHORT).show();
+        MojoApplication.sExecutorService.execute(() -> {
+            try {
+                Instance target = Instances.createInstance(i -> {
+                    i.name = name + " copy";
+                    i.versionId = source.versionId;
+                    i.icon = source.icon;
+                    i.installer = source.installer;
+                    i.renderer = source.renderer;
+                    i.jvmArgs = source.jvmArgs;
+                    i.argsMode = source.argsMode;
+                    i.selectedRuntime = source.selectedRuntime;
+                    i.controlLayout = source.controlLayout;
+                    i.sharedData = source.sharedData;
+                }, null);
+                org.apache.commons.io.FileUtils.copyDirectory(source.getRoot(), target.getRoot(),
+                        f -> !f.getName().equals("mojo_instance.json"));
+                Tools.runOnUiThread(() -> { if (getView() != null) show(); });
+            } catch (Exception e) {
+                Tools.showErrorRemote(e);
+            }
+        });
+    }
+
+    private void delete(Instance instance, String name) {
+        new AlertDialog.Builder(requireContext()).setTitle("Delete " + name + "?")
+                .setMessage("This version and its own worlds and mods will be removed.")
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("Delete", (d, w) -> {
+                    try {
+                        Instances.removeInstance(instance);
+                    } catch (Exception e) {
+                        Tools.showError(requireContext(), e);
+                    }
+                    show();
+                }).show();
+    }
+}
+''')
+
+jwrite('VersionPickFragment', r'''import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.*;
+import androidx.fragment.app.Fragment;
+import java.util.*;
+import git.artdeell.mojo.JVersionList;
+import git.artdeell.mojo.Tools;
+import git.artdeell.mojo.extra.ExtraConstants;
+import git.artdeell.mojo.extra.ExtraCore;
+import git.artdeell.mojo.tasks.AsyncVersionList;
+
+public class VersionPickFragment extends Fragment {
+    public static final String TAG = "VersionPickFragment";
+    private final String[] labels = {"RELEASE", "SNAPSHOT", "BETA", "ALPHA"};
+    private final String[] types = {"release", "snapshot", "old_beta", "old_alpha"};
+    private final List<JVersionList.Version> shown = new ArrayList<>();
+    private final TextView[] tabs = new TextView[4];
+    private JVersionList versions;
+    private BaseAdapter adapter;
+    private TextView status;
+    private String query = "";
+    private int tab;
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup parent, Bundle state) {
+        android.content.Context c = requireContext();
+        int pad = Ui.dp(c, 8);
+        query = "";
+        LinearLayout root = Ui.box(c, LinearLayout.HORIZONTAL);
+        root.setBackgroundColor(0xFF050C17);
+        root.setPadding(pad, pad, pad, pad);
+        LinearLayout left = Ui.box(c, LinearLayout.VERTICAL);
+        LinearLayout tabBar = Ui.box(c, LinearLayout.HORIZONTAL);
+        for (int i = 0; i < labels.length; i++) {
+            int index = i;
+            tabs[i] = Ui.button(c, labels[i], false, v -> { tab = index; refresh(); });
+            tabBar.addView(tabs[i], new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        left.addView(tabBar);
+        status = Ui.text(c, "Loading...", Ui.CYAN, 13);
+        left.addView(status);
+        ListView list = new ListView(c);
+        list.setDivider(null);
+        list.setDividerHeight(Ui.dp(c, 6));
+        adapter = new BaseAdapter() {
+            public int getCount() { return shown.size(); }
+            public Object getItem(int i) { return shown.get(i); }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View old, ViewGroup p) {
+                JVersionList.Version v = shown.get(i);
+                LinearLayout row = Ui.box(c, LinearLayout.VERTICAL);
+                row.setPadding(Ui.dp(c, 14), pad, pad, pad);
+                Ui.card(row, false);
+                row.addView(Ui.text(c, v.id, Ui.WHITE, 15));
+                String date = v.releaseTime == null || v.releaseTime.length() < 19 ? ""
+                        : v.releaseTime.substring(0, 19).replace('T', ' ');
+                row.addView(Ui.text(c, date, Ui.GREY, 11));
+                return row;
+            }
+        };
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((a, v, i, id) -> {
+            Bundle args = new Bundle();
+            args.putString("version", shown.get(i).id);
+            Tools.swapFragment(requireActivity(), LoaderPickFragment.class, LoaderPickFragment.TAG, args);
+        });
+        left.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(left, new LinearLayout.LayoutParams(0, -1, 68));
+
+        LinearLayout right = Ui.box(c, LinearLayout.VERTICAL);
+        right.setPadding(pad, 0, 0, 0);
+        EditText search = new EditText(c);
+        search.setHint("Search");
+        search.setSingleLine(true);
+        search.setTextColor(0xFFFFFFFF);
+        search.setHintTextColor(0xFFA9B8D0);
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int n) {}
+            public void onTextChanged(CharSequence s, int a, int b, int n) {}
+            public void afterTextChanged(Editable s) {
+                query = s.toString().trim().toLowerCase(Locale.ROOT);
+                refresh();
+            }
+        });
+        right.addView(search);
+        right.addView(new View(c), new LinearLayout.LayoutParams(-1, 0, 1));
+        right.addView(Ui.button(c, "Return", false, v -> Tools.removeCurrentFragment(requireActivity())),
+                new LinearLayout.LayoutParams(-1, -2));
+        root.addView(right, new LinearLayout.LayoutParams(0, -1, 32));
+
+        versions = (JVersionList) ExtraCore.getValue(ExtraConstants.RELEASE_TABLE);
+        refresh();
+        if (versions == null) new AsyncVersionList().getVersionList(result -> Tools.runOnUiThread(() -> {
+            versions = result;
+            if (result != null) ExtraCore.setValue(ExtraConstants.RELEASE_TABLE, result);
+            if (getView() == null) return;
+            refresh();
+            if (result == null) status.setText("Could not load the version list");
+        }));
+        return root;
+    }
+
+    private void refresh() {
+        for (int i = 0; i < tabs.length; i++) Ui.card(tabs[i], i == tab);
+        shown.clear();
+        if (versions != null && versions.versions != null) {
+            for (JVersionList.Version v : versions.versions)
+                if (types[tab].equals(v.type) && v.id.toLowerCase(Locale.ROOT).contains(query)) shown.add(v);
+            status.setText(shown.isEmpty() ? "Nothing found" : "");
+        }
+        adapter.notifyDataSetChanged();
+    }
+}
+''')
+
+jwrite('LoaderPickFragment', r'''import android.app.AlertDialog;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.*;
+import androidx.fragment.app.Fragment;
+import com.kdt.mcgui.ProgressLayout;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.File;
+import java.io.IOException;
+import java.net.URLEncoder;
+import java.util.*;
+import git.artdeell.mojo.MojoApplication;
+import git.artdeell.mojo.Tools;
+import git.artdeell.mojo.instances.Instance;
+import git.artdeell.mojo.instances.InstanceInstaller;
+import git.artdeell.mojo.instances.Instances;
+import git.artdeell.mojo.modding.fabric.FabricVersion;
+import git.artdeell.mojo.modding.fabric.FabriclikeUtils;
+import git.artdeell.mojo.modding.forge.ForgelikeUtils;
+import git.artdeell.mojo.modding.optifine.OptiFineDownloadTask;
+import git.artdeell.mojo.modding.optifine.OptiFineUtils;
+import git.artdeell.mojo.tasks.mojson.MoJsonDownloader;
+import git.artdeell.mojo.tasks.mojson.MoJsonExtras;
+import git.artdeell.mojo.utils.DownloadUtils;
+
+public class LoaderPickFragment extends Fragment {
+    public static final String TAG = "LoaderPickFragment";
+    private static final int OPTIFINE = 0, FORGE = 1, NEOFORGE = 2, FABRIC = 3, FABRIC_API = 4, QUILT = 5, QSL = 6;
+    private final String[] names = {"OptiFine", "Forge", "NeoForge", "Fabric", "Fabric API", "Quilt", "QSL"};
+    private final String[] labels = new String[7];
+    private final Object[] picked = new Object[7];
+    private final TextView[] states = new TextView[7];
+    private String mc;
+
+    private static class Choice {
+        final String label;
+        final Object value;
+        Choice(String label, Object value) { this.label = label; this.value = value; }
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup parent, Bundle state) {
+        android.content.Context c = requireContext();
+        mc = requireArguments().getString("version");
+        int pad = Ui.dp(c, 8);
+        LinearLayout root = Ui.box(c, LinearLayout.VERTICAL);
+        root.setPadding(pad, pad, pad, pad);
+        LinearLayout head = Ui.box(c, LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(pad, pad, pad, pad);
+        Ui.card(head, false);
+        head.addView(Ui.button(c, "\u2039", false, v -> Tools.removeCurrentFragment(requireActivity())));
+        TextView label = Ui.text(c, "Name", Ui.GREY, 14);
+        label.setPadding(pad, 0, pad, 0);
+        head.addView(label);
+        EditText name = new EditText(c);
+        name.setSingleLine(true);
+        name.setText(mc);
+        name.setTextColor(0xFFFFFFFF);
+        head.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageButton download = new ImageButton(c);
+        download.setImageResource(git.artdeell.mojo.R.drawable.ic_px_file_dl);
+        download.setBackgroundColor(0);
+        download.setContentDescription("Install");
+        download.setOnClickListener(v -> install(name.getText().toString().trim()));
+        head.addView(download, new LinearLayout.LayoutParams(Ui.dp(c, 48), Ui.dp(c, 44)));
+        root.addView(head);
+
+        int[][] rows = {{OPTIFINE, FORGE}, {NEOFORGE}, {FABRIC, FABRIC_API}, {QUILT, QSL}};
+        for (int[] ids : rows) {
+            LinearLayout row = Ui.box(c, LinearLayout.HORIZONTAL);
+            for (int id : ids) {
+                LinearLayout card = Ui.box(c, LinearLayout.HORIZONTAL);
+                card.setPadding(Ui.dp(c, 14), Ui.dp(c, 14), Ui.dp(c, 14), Ui.dp(c, 14));
+                Ui.card(card, false);
+                card.addView(Ui.text(c, names[id], Ui.WHITE, 14), new LinearLayout.LayoutParams(0, -2, 1));
+                states[id] = Ui.text(c, "", Ui.GREY, 13);
+                card.addView(states[id]);
+                card.setOnClickListener(v -> choose(id));
+                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+                p.setMargins(0, 0, pad / 2, 0);
+                row.addView(card, p);
+            }
+            root.addView(row, Ui.gap(c, -1, -2));
+        }
+        paint();
+        ScrollView scroll = new ScrollView(c);
+        scroll.setBackgroundColor(0xFF050C17);
+        scroll.addView(root);
+        return scroll;
+    }
+
+    private void paint() {
+        for (int i = 0; i < 7; i++)
+            states[i].setText((picked[i] == null ? "Do not install" : labels[i]) + "  \u203A");
+    }
+
+    private void toast(String s) {
+        if (getContext() != null) Toast.makeText(getContext(), s, Toast.LENGTH_LONG).show();
+    }
+
+    private void choose(int id) {
+        if (id == FABRIC_API && picked[FABRIC] == null) { toast("Select Fabric first"); return; }
+        if (id == QSL && picked[QUILT] == null) { toast("Select Quilt first"); return; }
+        toast("Loading " + names[id] + " versions...");
+        MojoApplication.sExecutorService.execute(() -> {
+            try {
+                List<Choice> found = load(id);
+                Tools.runOnUiThread(() -> {
+                    if (getView() == null) return;
+                    if (found.isEmpty()) { toast("No " + names[id] + " for " + mc); return; }
+                    String[] items = new String[found.size() + 1];
+                    items[0] = "Do not install";
+                    for (int i = 0; i < found.size(); i++) items[i + 1] = found.get(i).label;
+                    new AlertDialog.Builder(requireContext()).setTitle(names[id])
+                            .setItems(items, (d, which) -> select(id, which == 0 ? null : found.get(which - 1))).show();
+                });
+            } catch (Exception e) {
+                Tools.showErrorRemote(e);
+            }
+        });
+    }
+
+    private void select(int id, Choice choice) {
+        if (choice != null && id != FABRIC_API && id != QSL)
+            Arrays.fill(picked, null);
+        picked[id] = choice == null ? null : choice.value;
+        labels[id] = choice == null ? null : choice.label;
+        if (picked[FABRIC] == null) picked[FABRIC_API] = null;
+        if (picked[QUILT] == null) picked[QSL] = null;
+        paint();
+    }
+
+    private List<Choice> load(int id) throws Exception {
+        List<Choice> out = new ArrayList<>();
+        if (id == FABRIC || id == QUILT) {
+            FabriclikeUtils utils = id == FABRIC ? FabriclikeUtils.FABRIC_UTILS : FabriclikeUtils.QUILT_UTILS;
+            FabricVersion[] loaders = utils.downloadLoaderVersions(mc);
+            if (loaders != null) for (FabricVersion v : loaders) out.add(new Choice(v.version, v.version));
+        } else if (id == FORGE || id == NEOFORGE) {
+            ForgelikeUtils utils = id == FORGE ? ForgelikeUtils.FORGE_UTILS : ForgelikeUtils.NEOFORGE_UTILS;
+            List<String> all = utils.downloadVersions();
+            if (all == null) return out;
+            for (String v : all) {
+                if (utils.shouldSkipVersion(v)) continue;
+                boolean match;
+                if (id == NEOFORGE && !mc.startsWith("1.")) {
+                    // 26.x: NeoForge version starts with the game version itself
+                    match = v.startsWith(mc + (mc.split("\\.").length == 2 ? ".0." : "."));
+                } else {
+                    match = mc.equals(utils.processVersionString(v));
+                }
+                if (match) out.add(new Choice(v, v));
+            }
+            if (id == NEOFORGE) Collections.reverse(out);
+        } else if (id == OPTIFINE) {
+            OptiFineUtils.OptiFineVersions all = OptiFineUtils.downloadOptiFineVersions();
+            if (all == null) return out;
+            for (List<OptiFineUtils.OptiFineVersion> group : all.optifineVersions)
+                for (OptiFineUtils.OptiFineVersion v : group)
+                    if (("Minecraft " + mc).equals(v.gameVersion)) out.add(new Choice(v.versionName, v));
+        } else {
+            String url = "https://api.modrinth.com/v2/project/" + (id == FABRIC_API ? "fabric-api" : "qsl")
+                    + "/version?game_versions=" + URLEncoder.encode("[\"" + mc + "\"]", "UTF-8");
+            JSONArray all = new JSONArray(DownloadUtils.downloadString(url));
+            for (int i = 0; i < all.length(); i++) {
+                JSONObject v = all.getJSONObject(i);
+                out.add(new Choice(v.getString("version_number"), v));
+            }
+        }
+        return out;
+    }
+
+    private static void addMod(Instance instance, JSONObject version) throws Exception {
+        JSONArray files = version.getJSONArray("files");
+        JSONObject file = files.getJSONObject(0);
+        for (int i = 0; i < files.length(); i++)
+            if (files.getJSONObject(i).optBoolean("primary")) file = files.getJSONObject(i);
+        File mods = new File(instance.getGameDirectory(), "mods");
+        if (!mods.isDirectory() && !mods.mkdirs()) throw new IOException("cannot create mods folder");
+        File out = new File(mods, new File(file.getString("filename")).getName());
+        DownloadUtils.downloadFile(file.getString("url"), out);
+    }
+
+    private void install(String name) {
+        if (!ProgressLayout.ensureNoOngoingTasks(requireContext())) return;
+        android.content.res.AssetManager assets = requireContext().getApplicationContext().getAssets();
+        Object[] choice = picked.clone();
+        String title = name.isEmpty() ? mc : name;
+        toast("Installing " + title + "...");
+        ProgressLayout.setProgress(ProgressLayout.INSTALL_MODPACK, 0);
+        MojoApplication.sExecutorService.execute(() -> {
+            try {
+                String versionId = mc, icon = null;
+                InstanceInstaller installer = null;
+                if (choice[FABRIC] != null || choice[QUILT] != null) {
+                    boolean fabric = choice[FABRIC] != null;
+                    FabriclikeUtils utils = fabric ? FabriclikeUtils.FABRIC_UTILS : FabriclikeUtils.QUILT_UTILS;
+                    versionId = utils.install(mc, (String) choice[fabric ? FABRIC : QUILT]);
+                    if (versionId == null) throw new IOException("Cannot read loader metadata");
+                    icon = utils.getIconName();
+                } else if (choice[FORGE] != null || choice[NEOFORGE] != null) {
+                    boolean forge = choice[FORGE] != null;
+                    ForgelikeUtils utils = forge ? ForgelikeUtils.FORGE_UTILS : ForgelikeUtils.NEOFORGE_UTILS;
+                    installer = utils.createInstaller((String) choice[forge ? FORGE : NEOFORGE]);
+                    icon = utils.getIconName();
+                } else if (choice[OPTIFINE] != null) {
+                    OptiFineUtils.OptiFineVersion v = (OptiFineUtils.OptiFineVersion) choice[OPTIFINE];
+                    new OptiFineDownloadTask(v).prepareForInstall();
+                    installer = OptiFineUtils.createInstaller(v);
+                }
+                String id = installer == null ? versionId : null, image = icon;
+                InstanceInstaller run = installer;
+                Instance instance = Instances.createInstance(i -> {
+                    i.name = title;
+                    i.versionId = id;
+                    i.icon = image;
+                    i.installer = run;
+                }, null);
+                if (choice[FABRIC_API] != null) addMod(instance, (JSONObject) choice[FABRIC_API]);
+                if (choice[QSL] != null) addMod(instance, (JSONObject) choice[QSL]);
+                Instances.setSelectedInstance(instance);
+                ProgressLayout.clearProgress(ProgressLayout.INSTALL_MODPACK);
+                if (run != null) {
+                    run.start();
+                } else {
+                    new MoJsonDownloader().start(assets, MoJsonExtras.getListedVersion(id), id,
+                            new MoJsonExtras.DoneListener() {
+                                public void onDownloadDone(File[] classpath) {}
+                                public void onDownloadFailed(Throwable t) { Tools.showErrorRemote(t); }
+                            });
+                }
+                Tools.runOnUiThread(() -> {
+                    if (getActivity() != null && !getParentFragmentManager().isStateSaved())
+                        Tools.backToMainMenu(getActivity());
+                });
+            } catch (Exception e) {
+                ProgressLayout.clearProgress(ProgressLayout.INSTALL_MODPACK);
+                Tools.showErrorRemote(e);
+            }
+        });
+    }
+}
+''')
+
+di = root/'java/git/artdeell/mojo/instances/DisplayInstance.java'
+di.write_text(sub(di.read_text(), '    protected DisplayInstance() {', '    public File getRoot() {\n        return mInstanceRoot;\n    }\n\n    protected DisplayInstance() {'))
+fm = root/'java/git/artdeell/mojo/fragments/FileManagerFragment.java'
+fm.write_text(sub(fm.read_text(), 'if (current == null) current = new File(Tools.DIR_GAME_HOME);',
+    'if (current == null) current = new File(getArguments() != null\n                ? getArguments().getString("dir", Tools.DIR_GAME_HOME) : Tools.DIR_GAME_HOME);'))
+m.write_text(sub(m.read_text(), 'mEditProfileButton.setOnClickListener(v -> mVersionSpinner.openProfileEditor(requireActivity()));',
+    'mEditProfileButton.setOnClickListener(v -> mVersionSpinner.openProfileEditor(requireActivity()));\n        mVersionSpinner.setOnClickListener(v ->\n                Tools.swapFragment(requireActivity(), VersionsFragment.class, VersionsFragment.TAG, null));'))
+print('version flow added')
+
+# ---- custom renderer import + new Edit Version page ----
+J = 'java/git/artdeell/mojo/'
+def patch(path, old, new):
+    p = root/(J + path); p.write_text(sub(p.read_text(), old, new))
+
+write(J + 'game/renderer/impl/CustomRenderSpec.java', r'''package git.artdeell.mojo.game.renderer.impl;
+
+import android.content.Context;
+import org.json.JSONObject;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import git.artdeell.mojo.MojoExec;
+import git.artdeell.mojo.R;
+import git.artdeell.mojo.Tools;
+
+/** A user imported renderer. Files live in private storage, one folder per renderer. */
+public class CustomRenderSpec extends GLESRenderSpec {
+    public static final String PREFIX = "custom:";
+    private final File dir;
+    private final String title, main;
+    private final int gles;
+
+    private CustomRenderSpec(File dir, String title, String main, int gles) {
+        this.dir = dir;
+        this.title = title;
+        this.main = main;
+        this.gles = gles;
+    }
+
+    public static File home() { return new File(Tools.DIR_DATA, "custom_renderers"); }
+
+    public static CustomRenderSpec find(String tag) {
+        if (tag == null || !tag.startsWith(PREFIX)) return null;
+        File dir = new File(home(), tag.substring(PREFIX.length()));
+        try {
+            JSONObject o = new JSONObject(Tools.read(new File(dir, "info.json").getAbsolutePath()));
+            CustomRenderSpec spec = new CustomRenderSpec(dir, o.getString("name"), o.getString("library"), o.getInt("gles"));
+            return new File(dir, spec.main).isFile() ? spec : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static List<CustomRenderSpec> all() {
+        List<CustomRenderSpec> out = new ArrayList<>();
+        File[] dirs = home().listFiles();
+        if (dirs != null) for (File d : dirs) {
+            CustomRenderSpec spec = find(PREFIX + d.getName());
+            if (spec != null) out.add(spec);
+        }
+        return out;
+    }
+
+    public File directory() { return dir; }
+    public boolean compatibleDevice(Context context) { return true; }
+    public String name() { return title; }
+    public int displayName() { return R.string.mcl_setting_renderer_gles2_4; }
+    public String tag() { return PREFIX + dir.getName(); }
+    public String library() { return new File(dir, main).getAbsolutePath(); }
+    public String librarySearchPath() { return dir.getAbsolutePath(); }
+    protected int glesVersion() { return gles; }
+
+    @Override
+    public boolean setupRenderer() {
+        return MojoExec.prepareEgl(library(), true, true, gles);
+    }
+}
+''')
+mojo_exec = next((root/J).rglob('CustomRenderSpec.java')).parent/'MesaRenderSpec.java'
+imp = re.search(r'import ([\w.]+\.MojoExec);', mojo_exec.read_text()).group(1)
+patch('game/renderer/impl/CustomRenderSpec.java', 'import git.artdeell.mojo.MojoExec;', f'import {imp};')
+
+patch('game/renderer/GameRenderer.java', '            default:\n                Log.e(TAG, "Unknown renderer " + renderer);\n                return null;',
+    '            default:\n                RenderSpec custom = git.artdeell.mojo.game.renderer.impl.CustomRenderSpec.find(renderer);\n                if (custom == null) Log.e(TAG, "Unknown renderer " + renderer);\n                return custom;')
+patch('game/renderer/RendererCache.java', '        rendererIds.trimToSize();', '''        for (git.artdeell.mojo.game.renderer.impl.CustomRenderSpec c :
+                git.artdeell.mojo.game.renderer.impl.CustomRenderSpec.all()) {
+            rendererIds.add(c.tag());
+            rendererNames.add(c.name() + " (imported)");
+        }
+        rendererIds.trimToSize();''')
+patch('game/renderer/RendererCache.java', '        sCompatibleRenderers.rendererIds.clear();', '        if (sCompatibleRenderers == null) return;\n        sCompatibleRenderers.rendererIds.clear();')
+
+lp = 'fragments/LoaderPickFragment.java'
+patch(lp, 'private static final int OPTIFINE', 'static final int OPTIFINE')
+patch(lp, 'private static class Choice', 'static class Choice')
+patch(lp, 'List<Choice> found = load(id);', 'List<Choice> found = load(id, mc);')
+patch(lp, 'private List<Choice> load(int id) throws Exception {', 'static List<Choice> load(int id, String mc) throws Exception {')
+
+jwrite('EditVersionFragment', r'''import android.app.AlertDialog;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.*;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.fragment.app.Fragment;
+import org.json.JSONObject;
+import java.io.*;
+import java.util.*;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import git.artdeell.mojo.JVersionList;
+import git.artdeell.mojo.MojoApplication;
+import git.artdeell.mojo.R;
+import git.artdeell.mojo.Tools;
+import git.artdeell.mojo.extra.ExtraConstants;
+import git.artdeell.mojo.extra.ExtraCore;
+import git.artdeell.mojo.game.renderer.RendererCache;
+import git.artdeell.mojo.game.renderer.impl.CustomRenderSpec;
+import git.artdeell.mojo.instances.Instance;
+import git.artdeell.mojo.instances.InstanceIconProvider;
+import git.artdeell.mojo.instances.InstanceInstaller;
+import git.artdeell.mojo.instances.Instances;
+import git.artdeell.mojo.modding.fabric.FabriclikeUtils;
+import git.artdeell.mojo.modding.forge.ForgelikeUtils;
+import git.artdeell.mojo.modding.optifine.OptiFineDownloadTask;
+import git.artdeell.mojo.modding.optifine.OptiFineUtils;
+import git.artdeell.mojo.multirt.MultiRTUtils;
+import git.artdeell.mojo.multirt.RTSpinnerAdapter;
+import git.artdeell.mojo.multirt.Runtime;
+import git.artdeell.mojo.utils.CropperUtils;
+
+public class EditVersionFragment extends Fragment implements CropperUtils.CropperReceiver {
+    public static final String TAG = "EditVersionFragment";
+    private static final String[] TYPES = {"Vanilla", "Snapshot", "Beta", "Alpha", "OptiFine", "Forge", "NeoForge", "Fabric", "Quilt"};
+
+    // unsaved values, kept while the control map picker is open
+    private Instance instance;
+    private String name, version, control, jvmArgs, runtime, renderer;
+    private boolean shared, versionChanged;
+    private InstanceInstaller installer;
+    private String loaderIcon;
+
+    private EditText nameView, argsView;
+    private TextView versionView, controlView;
+    private Switch sharedView;
+    private Spinner runtimeView, rendererView;
+    private ImageView iconView;
+    private List<String> rendererIds;
+    private int iconSize = 128;
+
+    private final ActivityResultLauncher<?> cropper = CropperUtils.registerCropper(this, this);
+    private final ActivityResultLauncher<String> picker = registerForActivityResult(
+            new ActivityResultContracts.GetContent(), this::importRenderer);
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup parent, Bundle state) {
+        android.content.Context c = requireContext();
+        int pad = Ui.dp(c, 8);
+        if (instance == null) load();
+        String picked = (String) ExtraCore.consumeValue(ExtraConstants.FILE_SELECTOR);
+        if (picked != null) control = picked;
+
+        LinearLayout root = Ui.box(c, LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF050C17);
+        root.setPadding(pad, pad, pad, pad);
+        if (instance == null) {
+            root.addView(Ui.text(c, "No version selected", Ui.WHITE, 16));
+            return root;
+        }
+
+        LinearLayout head = Ui.box(c, LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(pad, pad, pad, pad);
+        Ui.card(head, false);
+        iconView = new ImageView(c);
+        iconView.setImageDrawable(InstanceIconProvider.fetchIcon(getResources(), instance));
+        iconView.setOnClickListener(v -> {
+            iconSize = Math.max(v.getWidth(), v.getHeight());
+            CropperUtils.startCropper(cropper);
+        });
+        head.addView(iconView, new LinearLayout.LayoutParams(Ui.dp(c, 40), Ui.dp(c, 40)));
+        TextView title = Ui.text(c, "Edit Version", Ui.WHITE, 18);
+        title.setPadding(pad, 0, 0, 0);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(Ui.button(c, "Return", false, v -> Tools.removeCurrentFragment(requireActivity())));
+        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(-2, -2);
+        saveParams.leftMargin = pad;
+        head.addView(Ui.button(c, "Save", true, v -> save()), saveParams);
+        root.addView(head);
+
+        LinearLayout columns = Ui.box(c, LinearLayout.HORIZONTAL);
+        LinearLayout left = Ui.box(c, LinearLayout.VERTICAL);
+        LinearLayout right = Ui.box(c, LinearLayout.VERTICAL);
+
+        LinearLayout section = section(left, "Name");
+        nameView = input(name, "Version name");
+        section.addView(nameView);
+
+        section = section(left, "Version  (type, then version)");
+        versionView = Ui.text(c, "", Ui.WHITE, 15);
+        section.addView(row(versionView, Ui.button(c, "Select", true, v -> pickType())));
+        paintVersion();
+
+        section = section(left, "Default controlmap");
+        controlView = Ui.text(c, control.isEmpty() ? "(Use global default)" : control, Ui.WHITE, 14);
+        LinearLayout controlRow = row(controlView, Ui.button(c, "Select", false, v -> {
+            keep();
+            Bundle args = new Bundle();
+            args.putBoolean(FileSelectorFragment.BUNDLE_SELECT_FOLDER, false);
+            args.putString(FileSelectorFragment.BUNDLE_ROOT_PATH, Tools.CTRLMAP_PATH);
+            Tools.swapFragment(requireActivity(), FileSelectorFragment.class, FileSelectorFragment.TAG, args);
+        }));
+        controlRow.addView(Ui.button(c, "Default", false, v -> {
+            control = "";
+            controlView.setText("(Use global default)");
+        }));
+        section.addView(controlRow);
+
+        section = section(left, "Game data");
+        sharedView = new Switch(c);
+        sharedView.setText("Store game data in the shared directory");
+        sharedView.setTextColor(0xFFFFFFFF);
+        sharedView.setChecked(shared);
+        section.addView(sharedView);
+        section.addView(Ui.text(c, "Changing this changes which worlds and mods this version sees.", Ui.GREY, 11));
+
+        section = section(right, "Renderer");
+        rendererView = new Spinner(c);
+        section.addView(rendererView);
+        LinearLayout buttons = Ui.box(c, LinearLayout.HORIZONTAL);
+        buttons.addView(Ui.button(c, "Import renderer", true, v -> warnImport()), new LinearLayout.LayoutParams(0, -2, 1));
+        buttons.addView(Ui.button(c, "Remove imported", false, v -> removeRenderer()), new LinearLayout.LayoutParams(0, -2, 1));
+        section.addView(buttons);
+        fillRenderers();
+
+        section = section(right, "Java runtime");
+        runtimeView = new Spinner(c);
+        List<Runtime> runtimes = MultiRTUtils.getRuntimes();
+        runtimeView.setAdapter(new RTSpinnerAdapter(c, runtimes));
+        int index = runtime == null ? -1 : runtimes.indexOf(new Runtime(runtime));
+        runtimeView.setSelection(index < 0 ? runtimes.size() - 1 : index);
+        section.addView(runtimeView);
+
+        section = section(right, "JVM arguments");
+        argsView = input(jvmArgs, "(Use global default)");
+        section.addView(argsView);
+
+        columns.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, -2, 1);
+        rp.leftMargin = pad;
+        columns.addView(right, rp);
+        root.addView(columns);
+
+        ScrollView scroll = new ScrollView(c);
+        scroll.setBackgroundColor(0xFF050C17);
+        scroll.addView(root);
+        return scroll;
+    }
+
+    @Override
+    public void onDestroyView() {
+        keep();
+        super.onDestroyView();
+    }
+
+    private void load() {
+        Instance selected = Instances.loadSelectedInstance();
+        if (selected == null) return;
+        instance = selected;
+        name = empty(selected.name);
+        version = selected.versionId;
+        control = empty(selected.controlLayout);
+        jvmArgs = empty(selected.jvmArgs);
+        runtime = selected.selectedRuntime;
+        renderer = selected.renderer;
+        shared = selected.sharedData;
+    }
+
+    private static String empty(String s) { return s == null ? "" : s; }
+
+    private void keep() {
+        if (nameView == null) return;
+        name = nameView.getText().toString();
+        jvmArgs = argsView.getText().toString();
+        shared = sharedView.isChecked();
+        Runtime r = (Runtime) runtimeView.getSelectedItem();
+        if (r != null) runtime = r.name.equals("<Default>") || r.versionString == null ? null : r.name;
+        int i = rendererView.getSelectedItemPosition();
+        if (i >= 0) renderer = i >= rendererIds.size() ? null : rendererIds.get(i);
+    }
+
+    private LinearLayout section(LinearLayout column, String title) {
+        android.content.Context c = requireContext();
+        LinearLayout box = Ui.box(c, LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(c, 12), Ui.dp(c, 8), Ui.dp(c, 12), Ui.dp(c, 10));
+        Ui.card(box, false);
+        box.addView(Ui.text(c, title, Ui.CYAN, 12));
+        column.addView(box, Ui.gap(c, -1, -2));
+        return box;
+    }
+
+    private LinearLayout row(TextView value, View button) {
+        LinearLayout row = Ui.box(requireContext(), LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(value, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(button);
+        return row;
+    }
+
+    private EditText input(String value, String hint) {
+        EditText e = new EditText(requireContext());
+        e.setSingleLine(true);
+        e.setText(value);
+        e.setHint(hint);
+        e.setTextColor(0xFFFFFFFF);
+        e.setHintTextColor(0xFFA9B8D0);
+        e.setTextSize(14);
+        return e;
+    }
+
+    private void toast(String s) {
+        if (getContext() != null) Toast.makeText(getContext(), s, Toast.LENGTH_LONG).show();
+    }
+
+    private void paintVersion() {
+        versionView.setText(version != null ? version : "Installer will run after Save");
+    }
+
+    private void list(String title, List<String> items, java.util.function.IntConsumer done) {
+        new AlertDialog.Builder(requireContext()).setTitle(title)
+                .setItems(items.toArray(new String[0]), (d, i) -> done.accept(i)).show();
+    }
+
+    // ---- version: type -> game version -> loader version ----
+    private void pickType() {
+        list("Select type", Arrays.asList(TYPES), this::pickGameVersion);
+    }
+
+    private void pickGameVersion(int type) {
+        JVersionList all = (JVersionList) ExtraCore.getValue(ExtraConstants.RELEASE_TABLE);
+        if (all == null || all.versions == null) {
+            toast("The version list is still loading, try again");
+            return;
+        }
+        String wanted = type == 1 ? "snapshot" : type == 2 ? "old_beta" : type == 3 ? "old_alpha" : "release";
+        List<String> ids = new ArrayList<>();
+        for (JVersionList.Version v : all.versions) if (wanted.equals(v.type)) ids.add(v.id);
+        list(TYPES[type] + " - game version", ids, i -> {
+            if (type < 4) setVersion(ids.get(i), null, null);
+            else pickLoader(type, ids.get(i));
+        });
+    }
+
+    private void pickLoader(int type, String mc) {
+        int id = type == 4 ? LoaderPickFragment.OPTIFINE : type == 5 ? LoaderPickFragment.FORGE
+                : type == 6 ? LoaderPickFragment.NEOFORGE : type == 7 ? LoaderPickFragment.FABRIC : LoaderPickFragment.QUILT;
+        toast("Loading " + TYPES[type] + " versions...");
+        MojoApplication.sExecutorService.execute(() -> {
+            try {
+                List<LoaderPickFragment.Choice> found = LoaderPickFragment.load(id, mc);
+                List<String> labels = new ArrayList<>();
+                for (LoaderPickFragment.Choice choice : found) labels.add(choice.label);
+                Tools.runOnUiThread(() -> {
+                    if (getView() == null) return;
+                    if (found.isEmpty()) toast("No " + TYPES[type] + " for " + mc);
+                    else list(TYPES[type] + " for " + mc, labels, i -> prepare(type, mc, found.get(i).value));
+                });
+            } catch (Exception e) {
+                Tools.showErrorRemote(e);
+            }
+        });
+    }
+
+    private void prepare(int type, String mc, Object loader) {
+        toast("Preparing " + TYPES[type] + "...");
+        MojoApplication.sExecutorService.execute(() -> {
+            try {
+                String id = null, icon = null;
+                InstanceInstaller run = null;
+                if (type >= 7) {
+                    FabriclikeUtils utils = type == 7 ? FabriclikeUtils.FABRIC_UTILS : FabriclikeUtils.QUILT_UTILS;
+                    id = utils.install(mc, (String) loader);
+                    if (id == null) throw new IOException("Cannot read loader metadata");
+                    icon = utils.getIconName();
+                } else if (type >= 5) {
+                    ForgelikeUtils utils = type == 5 ? ForgelikeUtils.FORGE_UTILS : ForgelikeUtils.NEOFORGE_UTILS;
+                    run = utils.createInstaller((String) loader);
+                    icon = utils.getIconName();
+                } else {
+                    OptiFineUtils.OptiFineVersion v = (OptiFineUtils.OptiFineVersion) loader;
+                    new OptiFineDownloadTask(v).prepareForInstall();
+                    run = OptiFineUtils.createInstaller(v);
+                }
+                String newId = id, newIcon = icon;
+                InstanceInstaller newInstaller = run;
+                Tools.runOnUiThread(() -> setVersion(newId, newInstaller, newIcon));
+            } catch (Exception e) {
+                Tools.showErrorRemote(e);
+            }
+        });
+    }
+
+    private void setVersion(String id, InstanceInstaller run, String icon) {
+        version = id;
+        installer = run;
+        loaderIcon = icon;
+        versionChanged = true;
+        if (getView() != null) {
+            paintVersion();
+            toast("Version chosen. Press Save.");
+        }
+    }
+
+    // ---- renderers ----
+    private void fillRenderers() {
+        RendererCache.releaseRendererCache();
+        RendererCache cache = RendererCache.getCompatibleRenderers(requireContext());
+        rendererIds = new ArrayList<>(cache.rendererIds);
+        List<String> names = new ArrayList<>(Arrays.asList(cache.rendererDisplayNames));
+        names.add(getString(R.string.global_default));
+        rendererView.setAdapter(new ArrayAdapter<>(requireContext(), R.layout.item_simple_list_1, names));
+        int i = renderer == null ? -1 : rendererIds.indexOf(renderer);
+        rendererView.setSelection(i < 0 ? rendererIds.size() : i);
+    }
+
+    private void warnImport() {
+        new AlertDialog.Builder(requireContext()).setTitle("Import renderer")
+                .setMessage("Pick a .so, .zip or .apk made for this device. A renderer is program code that can access "
+                        + "everything in the launcher, including your accounts. Import only files you trust.")
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("Choose file", (d, w) -> picker.launch("*/*")).show();
+    }
+
+    private void importRenderer(Uri uri) {
+        if (uri == null) return;
+        android.content.Context context = requireContext().getApplicationContext();
+        toast("Importing...");
+        MojoApplication.sExecutorService.execute(() -> {
+            File dir = new File(CustomRenderSpec.home(), UUID.randomUUID().toString());
+            try {
+                String file = Tools.getFileName(context, uri);
+                if (file == null) throw new IOException("Unknown file name");
+                file = new File(file).getName();
+                if (!dir.mkdirs()) throw new IOException("Cannot create renderer folder");
+                List<String> libs = unpack(context, uri, file, dir);
+               
